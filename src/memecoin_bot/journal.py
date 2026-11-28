@@ -1145,12 +1145,20 @@ class TradeJournal:
     def record_pool_candles(self, candles: Sequence[PoolCandle], *, fetched_at: int) -> int:
         if not candles:
             return 0
+        keys = dict.fromkeys((c.mint, c.pool, c.timeframe, c.opened_at) for c in candles)
         owns_transaction = not self._connection.in_transaction
         if owns_transaction:
             self._connection.execute("BEGIN IMMEDIATE")
         try:
-            before = int(
-                self._connection.execute("SELECT COUNT(*) FROM pool_candles").fetchone()[0]
+            # Count new identities in this batch under the same lock as the upsert.
+            new_candles = sum(
+                self._connection.execute(
+                    "SELECT 1 FROM pool_candles "
+                    "WHERE mint=? AND pool=? AND timeframe=? AND opened_at=?",
+                    key,
+                ).fetchone()
+                is None
+                for key in keys
             )
             self._connection.executemany(
                 """INSERT INTO pool_candles
@@ -1214,14 +1222,13 @@ class TradeJournal:
                     for c in candles
                 ],
             )
-            after = int(self._connection.execute("SELECT COUNT(*) FROM pool_candles").fetchone()[0])
             if owns_transaction:
                 self._connection.commit()
         except Exception:
             if owns_transaction:
                 self._connection.rollback()
             raise
-        return after - before
+        return new_candles
 
     def pool_has_revision_since(
         self, mint: str, pool: str, *, opened_since: int, observed_by: int
