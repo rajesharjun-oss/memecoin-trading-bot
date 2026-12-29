@@ -1,0 +1,51 @@
+--- a/src/memecoin_bot/strategy_lab.py
++++ b/src/memecoin_bot/strategy_lab.py
+@@ -17 +17 @@
+-from . import pump_watch
++from . import breakout_log, pump_watch
+@@ -244,0 +245,2 @@
++        breakout_log.plan(journal, [], [], {}, False)
++        breakout_log.cycle_end(journal, False)
+@@ -1046,0 +1049,2 @@
++            breakout_log.plan(journal, selected, mints, markets, False)
++            breakout_log.bind(ohlcv, journal)
+@@ -1090,0 +1095 @@
++                        breakout_log.poll(journal, mint, pool, timeframe, "selected")
+@@ -1100,0 +1106,9 @@
++                            breakout_log.poll(
++                                journal,
++                                mint,
++                                pool,
++                                timeframe,
++                                "returned",
++                                bars=watched,
++                                cached=getattr(ohlcv, "last_call_cache_hit", False),
++                            )
+@@ -1181,0 +1196,9 @@
++                        breakout_log.poll(
++                            journal,
++                            mint,
++                            pool,
++                            timeframe,
++                            "returned",
++                            bars=candles,
++                            cached=getattr(ohlcv, "last_call_cache_hit", False),
++                        )
+@@ -1216,0 +1240,9 @@
++                            breakout_log.poll(
++                                journal,
++                                mint,
++                                pool,
++                                timeframe,
++                                "stored",
++                                bars=candles,
++                                cached=getattr(ohlcv, "last_call_cache_hit", False),
++                            )
+@@ -1254,0 +1287 @@
++                        breakout_log.poll(journal, mint, pool, timeframe, "limited")
+@@ -1263,0 +1297 @@
++                        breakout_log.poll(journal, mint, pool, timeframe, "failed")
+@@ -1279,0 +1314,3 @@
++    else:
++        breakout_log.plan(journal, selected, mints, markets, True)
++    breakout_log.cycle_end(journal, rate_limited)

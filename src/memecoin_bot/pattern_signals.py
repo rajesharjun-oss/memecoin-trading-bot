@@ -7,6 +7,7 @@ from math import isfinite
 from statistics import median
 from typing import Literal
 
+from . import breakout_log
 from .config import Settings
 from .forward_performance import has_signal_evidence
 from .journal import TradeJournal
@@ -106,6 +107,10 @@ def assess(
     frame: Timeframe = "1m" if name == "breakout_1m" else "5m"
     bars = load_verified_candles(journal, decision.mint, pool, frame, now=at)
     signal = pattern_signal(name, bars, at, float(settings.strategy_min_liquidity_usd))
+    if name == "breakout_1m" and not settings.live_trading_enabled:
+        breakout_log.decision(
+            journal, decision.mint, pool, ev.get("source_seq"), at, bars, signal.status
+        )
     if signal.status != "triggered":
         return signal.status, None
     policy = ev["candle_policy"]
