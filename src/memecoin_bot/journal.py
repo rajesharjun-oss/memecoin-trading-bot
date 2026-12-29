@@ -321,6 +321,10 @@ class TradeJournal:
             "ON strategy_decisions(mint, created_at)"
         )
         self._connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_strategy_decisions_paper_position "
+            "ON strategy_decisions(paper_position_id) WHERE paper_position_id IS NOT NULL"
+        )
+        self._connection.execute(
             """
             CREATE TABLE IF NOT EXISTS collector_signal_observations (
                 observation_id TEXT PRIMARY KEY,

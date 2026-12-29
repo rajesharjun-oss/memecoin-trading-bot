@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+import time
+from dataclasses import asdict, dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -43,9 +44,15 @@ class TokenMarket:
     txns_24h_buys: int = 0
     txns_24h_sells: int = 0
     boosts_active: int = 0
+    # Research provenance only. Excluded from dashboard and trading payloads.
+    activity_5m_receipt: tuple[int, int | None, int | None] | None = field(
+        default=None, compare=False, repr=False
+    )
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        values = asdict(self)
+        del values["activity_5m_receipt"]
+        return values
 
 
 def _short_text(value: Any, *, limit: int) -> str | None:
@@ -77,6 +84,10 @@ def _nested_count(data: dict[str, Any], period: str, side: str) -> int:
     period_value = txns.get(period) if isinstance(txns, dict) else None
     value = period_value.get(side) if isinstance(period_value, dict) else None
     return value if isinstance(value, int) and value >= 0 else 0
+
+
+def _observed_count(value: object) -> int | None:
+    return value if type(value) is int and 0 <= value <= 2**63 - 1 else None
 
 
 class DexScreenerClient:
@@ -122,6 +133,7 @@ class DexScreenerClient:
                 raise MarketDataError("Market-data request contains an invalid mint") from exc
 
         response = self._get(f"/tokens/v1/solana/{','.join(unique)}")
+        received_ms = time.time_ns() // 1_000_000
         if len(response.content) > 2_000_000:
             raise MarketDataError("DEX Screener response exceeded the 2 MB safety limit")
         try:
@@ -152,6 +164,9 @@ class DexScreenerClient:
             mint = candidate_mint
             liquidity_text = _nested_decimal(pair, "liquidity", "usd")
             liquidity = Decimal(liquidity_text or "0")
+            txns = pair.get("txns")
+            five = txns.get("m5") if isinstance(txns, dict) else None
+            five = five if isinstance(five, dict) else {}
             market = TokenMarket(
                 mint=mint,
                 name=_short_text(token.get("name"), limit=80),
@@ -177,6 +192,11 @@ class DexScreenerClient:
                 price_change_6h=_nested_decimal(pair, "priceChange", "h6"),
                 txns_5m_buys=_nested_count(pair, "m5", "buys"),
                 txns_5m_sells=_nested_count(pair, "m5", "sells"),
+                activity_5m_receipt=(
+                    received_ms,
+                    _observed_count(five.get("buys")),
+                    _observed_count(five.get("sells")),
+                ),
                 txns_1h_buys=_nested_count(pair, "h1", "buys"),
                 txns_1h_sells=_nested_count(pair, "h1", "sells"),
                 txns_6h_buys=_nested_count(pair, "h6", "buys"),

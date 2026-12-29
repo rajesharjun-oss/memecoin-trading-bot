@@ -19,6 +19,7 @@ from .candle_intake import CANDLE_INTAKE_STATE, choose_candle_intake
 from .constants import MAX_ABSOLUTE_24H_CHANGE_PCT
 from .exit_policy import ExitPolicy, evaluate_exit_rule
 from .hot_radar import evaluate_hot_market
+from .intake_activity import offer_intake_activity
 from .journal import TradeJournal
 from .market_data import DexScreenerClient, MarketDataError
 from .ohlcv import (
@@ -30,6 +31,7 @@ from .ohlcv import (
     OhlcvRateLimited,
     PoolMarketObservation,
 )
+from .revision_capture import offer_batch
 from .telemetry import record_focus_fetch
 
 Timeframe = Literal["1m", "5m", "15m", "1h"]
@@ -244,6 +246,7 @@ def collect_market_snapshots(
             journal.set_runtime_state(
                 CANDLE_INTAKE_STATE, {"mints": [], "selected_at": now, "updated_at": now}
             )
+            offer_intake_activity(journal, now * 1000, [], {}, {}, ())
             return {
                 "collected": 0,
                 "tracked": 0,
@@ -317,6 +320,7 @@ def collect_market_snapshots(
     market_ready_count = len(ready_mints)
     intake_mints: frozenset[str] | None = None
     if candidate_intake_limit:
+        decision_ms = time.time_ns() // 1_000_000
         intake = choose_candle_intake(
             {
                 mint: markets[mint].txns_5m_buys + markets[mint].txns_5m_sells
@@ -330,6 +334,9 @@ def collect_market_snapshots(
             now=int(time.time()),
         )
         journal.set_runtime_state(CANDLE_INTAKE_STATE, intake.state())
+        offer_intake_activity(
+            journal, decision_ms, ready_mints, refreshed_candidates, markets, intake.mints
+        )
         ready_mints = list(intake.mints)
         active_mints = ready_mints
         intake_mints = frozenset(intake.mints)
@@ -1033,9 +1040,12 @@ def collect_market_snapshots(
                         if mint in remaining_cohort_set:
                             research_secondary_succeeded += 1
                         if candles:
-                            stored += journal.record_pool_candles(
-                                candles, fetched_at=int(time.time())
-                            )
+                            fetched_at = int(time.time())
+                            stored += journal.record_pool_candles(candles, fetched_at=fetched_at)
+                            if timeframe == "1m" and not getattr(
+                                ohlcv, "last_call_cache_hit", False
+                            ):
+                                offer_batch(journal, candles, fetched_at)
                             if timeframe == "1m" and pump_watch.enabled():
                                 pump_watch.capture(mint, pool, candles, int(time.time()))
                             latest_close = max(
