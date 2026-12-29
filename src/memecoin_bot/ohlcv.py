@@ -272,6 +272,16 @@ class GeckoTerminalOhlcvClient:
         if self._owned:
             self._client.close()
 
+    def minute_cache_hit(self, mint: str, pool: str) -> bool:
+        key = (self.provider, mint, pool, "1m", 200, None)
+        with _CACHE_LOCK:
+            entry = _CACHE.get(key)
+            return (
+                self._owned
+                and entry is not None
+                and time.monotonic() - entry[0] < MINUTE_CACHE_TTL_SECONDS
+            )
+
     def candles(
         self,
         mint: str,
@@ -281,9 +291,10 @@ class GeckoTerminalOhlcvClient:
         limit: int = 200,
         now: int | None = None,
         before_timestamp: int | None = None,
+        max_attempts: int = 3,
     ) -> list[PoolCandle]:
         self.last_call_cache_hit = False
-        if timeframe not in _GECKO_PERIOD or not 1 <= limit <= 1000:
+        if timeframe not in _GECKO_PERIOD or not 1 <= limit <= 1000 or not 1 <= max_attempts <= 3:
             raise OhlcvError("Invalid OHLCV request")
         current = now if now is not None else int(time.time())
         if before_timestamp is not None and (
@@ -315,13 +326,13 @@ class GeckoTerminalOhlcvClient:
         }
         if before_timestamp is not None:
             params["before_timestamp"] = before_timestamp
-        for attempt in range(3):
+        for attempt in range(max_attempts):
             try:
                 if self._owned:
                     _pace_public_request(self.request_interval_seconds)
                 response = self._client.get(path, params=params, headers=self._headers)
             except httpx.HTTPError as exc:
-                if attempt == 2:
+                if attempt + 1 == max_attempts:
                     raise OhlcvError("OHLCV provider is unavailable") from exc
                 time.sleep(0.25 * (attempt + 1))
                 continue
@@ -333,7 +344,7 @@ class GeckoTerminalOhlcvClient:
                 raise OhlcvRateLimited(
                     "OHLCV provider rate limit reached", retry_after_seconds=seconds
                 )
-            if response.status_code in (500, 502, 503, 504) and attempt < 2:
+            if response.status_code in (500, 502, 503, 504) and attempt + 1 < max_attempts:
                 time.sleep(0.5 * (attempt + 1))
                 continue
             if response.status_code != 200:

@@ -10,6 +10,7 @@ from solders.pubkey import Pubkey
 
 from memecoin_bot.forward_performance import summarize_forward_paper
 from memecoin_bot.journal import TradeJournal
+from memecoin_bot.memecoin_universe import PAPER_UNIVERSE_ID
 from memecoin_bot.ohlcv import PoolCandle
 from memecoin_bot.paper_campaign import (
     PaperCampaignError,
@@ -170,6 +171,11 @@ def test_new_forward_run_keeps_research_provenance_and_isolates_positions(tmp_pa
             assert campaign["status"] == "active"
             assert campaign["source_state_file"] == source.name
             assert campaign["run_id"] == result["run_id"]
+            assert (
+                campaign["memecoin_universe_id"]
+                == result["memecoin_universe_id"]
+                == PAPER_UNIVERSE_ID
+            )
 
     with pytest.raises(PaperCampaignError, match="already exists"):
         create_forward_paper_run(source, target)

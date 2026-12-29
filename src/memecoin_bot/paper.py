@@ -24,6 +24,7 @@ from .hot_radar import evaluate_hot_market
 from .journal import TradeJournal
 from .jupiter import JupiterClient, JupiterError
 from .market_data import DexScreenerClient, MarketDataError
+from .memecoin_universe import PAPER_UNIVERSE_ID, classified_mints
 from .pump_fun import PumpFunClient, PumpFunError
 from .rpc import RpcClient, RpcError
 from .service import TradingService, audit_as_dict
@@ -42,6 +43,10 @@ class PaperTradingError(RuntimeError):
 
 class StalePaperDecisionError(PaperTradingError):
     """An automated entry lost its eligible signal before the paper fill committed."""
+
+
+class PaperUniverseError(PaperTradingError):
+    """A paper entry fell outside the reviewed token universe."""
 
 
 MAX_PAPER_DECISION_AGE_SECONDS = 120
@@ -466,6 +471,13 @@ class PaperTradingService:
         if campaign.get("mode") == "forward_paper_only" and campaign.get("status") == "interrupted":
             raise PaperTradingError("Paper campaign was interrupted; start a clean run")
 
+    def _confirm_entry(
+        self, candidate: dict[str, object], decision: StrategyDecision
+    ) -> StrategyDecision:
+        from .strategy import confirm_candidate_candles
+
+        return confirm_candidate_candles(candidate, decision, self.settings, self.journal)
+
     def open(
         self,
         *,
@@ -498,6 +510,18 @@ class PaperTradingService:
                 raise PaperTradingError("Strategy paper entry market evidence token mismatch")
         if decision is not None and decision.mint != mint:
             raise PaperTradingError("Paper decision token does not match the entry")
+        campaign = self.journal.runtime_state("paper_campaign") or {}
+        if (
+            campaign.get("mode") == "forward_paper_only"
+            and campaign.get("memecoin_universe_id") != PAPER_UNIVERSE_ID
+        ):
+            raise PaperUniverseError("Forward run requires its matching frozen memecoin list")
+        try:
+            asset_id = classified_mints().get(mint)
+        except (OSError, ValueError) as exc:
+            raise PaperUniverseError("Frozen memecoin classification is unavailable") from exc
+        if asset_id is None:
+            raise PaperUniverseError("Token mint has no verified Solana Meme category match")
         quote_started_at = datetime.now(UTC)
         report = self.trading.buy(
             mint=mint,
@@ -505,7 +529,6 @@ class PaperTradingService:
             slippage_bps=slippage_bps,
             capture_output_ata_rent=True,
         )
-        campaign = self.journal.runtime_state("paper_campaign") or {}
         if (
             entry_source != "manual"
             and campaign.get("mode") == "forward_paper_only"
@@ -552,6 +575,8 @@ class PaperTradingService:
         entry_execution = {
             **fill.as_dict(),
             **sol_price_provenance,
+            "memecoin_universe_id": PAPER_UNIVERSE_ID,
+            "memecoin_evidence": f"coingecko:{asset_id}",
             "swap_usd_source": (
                 "jupiter_price_v3_sol_input" if sol_price_provenance else "router_quote"
             ),
@@ -590,7 +615,6 @@ class PaperTradingService:
 
         def verify_entry_risk() -> None:
             from .strategy import (
-                confirm_candidate_candles,
                 evaluate_candidate,
                 paper_entry_breakers,
             )
@@ -611,11 +635,9 @@ class PaperTradingService:
                 )
                 if current_candidate is None:
                     raise StalePaperDecisionError("Paper entry candidate is no longer available")
-                refreshed = confirm_candidate_candles(
+                refreshed = self._confirm_entry(
                     current_candidate,
                     evaluate_candidate(current_candidate, self.settings),
-                    self.settings,
-                    self.journal,
                 )
                 if refreshed.verdict != "eligible":
                     raise StalePaperDecisionError("Paper entry signal is no longer eligible")

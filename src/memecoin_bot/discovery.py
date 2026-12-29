@@ -5,6 +5,7 @@ from typing import Any
 
 from solders.pubkey import Pubkey
 
+from . import pump_watch
 from .constants import WSOL_MINT
 from .rpc import RpcClient, RpcError
 
@@ -38,15 +39,19 @@ def discover_recent_mints(
             raise DiscoveryError(f"Invalid program ID: {program}") from exc
 
     signatures: list[str] = []
+    normal_signatures: set[str] = set()
     for program in programs:
+        address = pump_watch.signature_address(program)
         result = rpc.call(
             "getSignaturesForAddress",
-            [program, {"limit": signatures_per_program, "commitment": "confirmed"}],
+            [address, {"limit": signatures_per_program, "commitment": "confirmed"}],
         )
         if not isinstance(result, list):
             raise DiscoveryError("RPC returned malformed signature history")
         for entry in result:
             signature = entry.get("signature") if isinstance(entry, dict) else None
+            if address == program and isinstance(signature, str):
+                normal_signatures.add(signature)
             if isinstance(signature, str) and signature and signature not in signatures:
                 signatures.append(signature)
                 if len(signatures) >= max_transactions:
@@ -80,6 +85,9 @@ def discover_recent_mints(
         meta = transaction.get("meta")
         if not isinstance(meta, dict) or meta.get("err") is not None:
             continue
+        pump_watch.observe_transaction(transaction, signature)
+        if signature not in normal_signatures:
+            continue  # Dedicated launch lookups feed research only.
         for key in ("preTokenBalances", "postTokenBalances"):
             balances = meta.get(key)
             if not isinstance(balances, list):

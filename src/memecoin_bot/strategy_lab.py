@@ -14,6 +14,7 @@ from typing import Any, Literal
 
 import httpx
 
+from . import pump_watch
 from .candle_intake import CANDLE_INTAKE_STATE, choose_candle_intake
 from .constants import MAX_ABSOLUTE_24H_CHANGE_PCT
 from .exit_policy import ExitPolicy, evaluate_exit_rule
@@ -288,6 +289,7 @@ def collect_market_snapshots(
     stored = 0
     ohlcv_attempted = 0
     ohlcv_succeeded = 0
+    watch_succeeded = 0
     ohlcv_cache_hits = 0
     intake_network_1m_successes = 0
     refreshed_mints: set[str] = set()
@@ -954,12 +956,48 @@ def collect_market_snapshots(
         )
         with GeckoTerminalOhlcvClient() as ohlcv:
             ohlcv.request_interval_seconds = request_interval
+            watch_slot = None
+            if pump_watch.enabled():
+                protected = set(open_mints) | set(strategy_focus) | set(followup_mints)
+                if research_pin:
+                    protected.add(research_pin)
+                cached = {
+                    m
+                    for m, frames in selected
+                    if frames == ("1m",)
+                    and (not (p := pool_for(m)) or ohlcv.minute_cache_hit(m, p))
+                }
+                watch_slot = pump_watch.reserve_slot(
+                    selected, request_budget, protected, cached, int(time.time())
+                )
+                if watch_slot:
+                    selected = list(selected)
+                    item = (watch_slot.mint, ("1m",))
+                    if watch_slot.index == len(selected):
+                        selected.append(item)
+                    else:
+                        selected[watch_slot.index] = item
             for mint, frames in selected:
-                pool = pool_for(mint)
+                watch_only = watch_slot is not None and mint == watch_slot.mint
+                pool = watch_slot.pool if watch_slot is not None and watch_only else pool_for(mint)
                 if pool is None:
                     continue
                 for timeframe in frames:
                     try:
+                        if watch_only:
+                            focused_1m = False
+                            ohlcv_attempted += 1
+                            try:
+                                watched = ohlcv.candles(mint, pool, "1m", max_attempts=1)
+                            except OhlcvError:
+                                pump_watch.capture(
+                                    mint, pool, [], int(time.time()), outcome="unavailable"
+                                )
+                                raise
+                            pump_watch.capture(mint, pool, watched, int(time.time()))
+                            ohlcv_succeeded += 1
+                            watch_succeeded += 1
+                            continue
                         focused_1m = mint in focus_scheduled and timeframe == "1m"
                         if focused_1m:
                             focus_attempted.add(mint)
@@ -998,6 +1036,8 @@ def collect_market_snapshots(
                             stored += journal.record_pool_candles(
                                 candles, fetched_at=int(time.time())
                             )
+                            if timeframe == "1m" and pump_watch.enabled():
+                                pump_watch.capture(mint, pool, candles, int(time.time()))
                             latest_close = max(
                                 candle.opened_at + TIMEFRAME_SECONDS[timeframe]
                                 for candle in candles
@@ -1142,7 +1182,7 @@ def collect_market_snapshots(
     ):
         # Cache reuse is common between minute bars. Count only fresh provider
         # responses in a bounded window, even when a cycle mixes both kinds.
-        fresh_calls = ohlcv_succeeded - ohlcv_cache_hits
+        fresh_calls = ohlcv_succeeded - ohlcv_cache_hits - watch_succeeded
         if fresh_calls > 0:
             if fresh_network_successes == 0:
                 fresh_window_started_at = collection_started_at

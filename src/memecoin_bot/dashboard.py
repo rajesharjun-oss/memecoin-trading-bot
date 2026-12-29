@@ -16,6 +16,7 @@ from decimal import Decimal
 from itertools import pairwise
 from math import ceil
 from pathlib import Path
+from threading import Lock
 from typing import Annotated, Any, Literal, cast
 
 import uvicorn
@@ -60,6 +61,7 @@ from .operations import (
 from .opportunity import summarize_decision_followup_paths
 from .paper import PaperTradingError, PaperTradingService, scan_candidates
 from .paper_campaign import quarantine_unmonitored_forward_paper_run_locked
+from .paper_comparison import compare_paper_strategies
 from .pump_fun import PumpFunError
 from .rpc import RpcClient, RpcError
 from .service import RiskRejectedError, TradingService, audit_as_dict
@@ -733,6 +735,7 @@ def create_dashboard_app(settings: Settings, pairing_code: str) -> FastAPI:
     )
     auth_path = settings.state_path.with_name(f"{settings.state_path.stem}.dashboard-auth.sqlite3")
     security = DashboardSecurity(pairing_code, RememberedSessionStore(auth_path))
+    comparison_lock = Lock()
     app.state.settings = settings
     app.state.security = security
     app.state.paper_automation = automation
@@ -1376,6 +1379,22 @@ def create_dashboard_app(settings: Settings, pairing_code: str) -> FastAPI:
                     else 0
                 ),
             )
+
+    @app.post("/api/strategy-lab/paper-comparison")
+    def strategy_lab_paper_comparison(
+        _: Annotated[Session, Depends(_require_csrf)],
+    ) -> dict[str, Any]:
+        security.reserve_backtest()
+        if settings.live_trading_enabled:
+            raise HTTPException(status_code=409, detail="Comparison requires paper mode")
+        if not comparison_lock.acquire(blocking=False):
+            raise HTTPException(status_code=429, detail="A paper comparison is already running")
+        try:
+            return compare_paper_strategies(settings)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail="Paper evidence is unavailable") from exc
+        finally:
+            comparison_lock.release()
 
     @app.post("/api/strategy-lab/backtest")
     def strategy_lab_backtest(

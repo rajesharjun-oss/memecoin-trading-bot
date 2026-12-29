@@ -17,7 +17,8 @@ from .execution import (
 )
 from .journal import JournalError, TradeJournal
 from .operations import paper_exit_monitor_issues, paper_watchdog_issues
-from .paper import PaperTradingService, StalePaperDecisionError
+from .paper import PaperTradingService, PaperUniverseError, StalePaperDecisionError
+from .paper_simulation import transaction_failure_action
 from .strategy_lab import (
     DEFAULT_SIGNAL_THRESHOLD,
     Timeframe,
@@ -26,6 +27,7 @@ from .strategy_lab import (
     multi_frame_entry_verdict,
 )
 from .telemetry import record_candidate_evaluations
+from .transaction import TransactionError
 
 MAX_NARRATIVE_AGE_SECONDS = 900
 MAX_NARRATIVE_MENTION_AGE_SECONDS = 3_600
@@ -413,10 +415,14 @@ def attempt_paper_entry(
             decision=decision,
             entry_source=entry_source,
         )
+    except PaperUniverseError as exc:
+        return f"universe_rejected:{exc}", None
     except PaperExecutionError as exc:
         return f"simulation_failed:PaperExecutionError:{paper_execution_failure_reason(exc)}", None
     except StalePaperDecisionError:
         return "decision_changed_before_entry", None
+    except TransactionError as exc:
+        return transaction_failure_action(exc), None
     except Exception as exc:
         return f"simulation_failed:{type(exc).__name__}", None
     return "paper_opened", opened

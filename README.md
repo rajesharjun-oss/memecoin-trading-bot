@@ -13,6 +13,35 @@ The bot is **paper-only in this build**. No third-party bot platform fee is adde
 but normal DEX fees, Jupiter routing fees (when applicable), RPC costs, priority fees, rent,
 slippage, and price impact still apply.
 
+### Which tokens can enter a paper position?
+
+Discovery watches Solana activity broadly. Before a simulated buy, manual entries, pasted
+calls and autonomous entries all require the exact mint to appear in the frozen Solana Meme
+catalog. Its December 6, 2026 snapshot contains 2,161 distinct Solana mints. The catalog joins
+CoinGecko's [Solana Meme category](https://www.coingecko.com/en/categories/solana-meme-coins)
+to the Solana contract for the same CoinGecko asset ID. A ticker, DEX venue, launchpad
+suffix, market score or Jupiter quote cannot establish membership. Unlisted launches
+stay in observation. All existing signal, fee and risk checks still apply.
+
+`new-paper-run` pins the catalog fingerprint in the new journal. Fills record the
+fingerprint and the matching CoinGecko ID. On this release an older forward journal
+without that fingerprint (or with a different one) can monitor and exit existing positions,
+but cannot add new ones. Keep earlier mixed-universe results separate. To refresh the
+catalog for another cohort, capture the paginated `coins/markets` results for
+`category=solana-meme-coins` and join on `id` to `coins/list?include_platform=true`.
+Keep only canonical, unique `platforms.solana` addresses, review changes, update the
+snapshot and fingerprint together, then start a new paper journal. There are no category
+requests during trading. A missing or damaged catalog blocks entries.
+
+The paired virtual-SOL runner starts the 1m breakout and 5m pullback at one
+source decision and records the same frozen catalog in both journals. This
+cohort carries the earlier breakout consecutive-loss hold. Breakout can
+record signals, but cannot open positions. The pullback follows its ordinary
+entry and risk checks. A collector handoff takes the shared
+`collector-cutover.workers.lock` before its final flat-position check and
+holds it until recovery. Only new entries take this lock. Marking, partial
+sales and exits continue on their own schedule.
+
 > Memecoin trading can lose the entire position. Revoked mint/freeze authority and holder checks
 > do not prove a token is safe. Programs can be malicious, liquidity can disappear, related wallets
 > can evade concentration checks, quotes can become stale, and stop orders can fail to land.
@@ -991,6 +1020,99 @@ two-minute scheduled quote cadence can miss a larger move between marks. Positio
 with older missing marks remain excluded from that sampled-mark statistic.
 The new table is an additive SQLite migration. Make a database backup before
 upgrading and restore that backup to roll back without losing pre-upgrade data.
+
+### Matched paper strategy comparison
+
+In **Strategy Lab**, select **Compare last 24 hours**. The same report is available
+as `memecoin-bot paper-compare --hours 24`. To reproduce a window, add
+`--end 2026-11-29T18:00:00Z`. The exclusive end must be a completed UTC hour.
+
+Every saved autonomous decision in the window is considered under both rules.
+The alternative adds a confirmed, closed 15m signal at selection and at the final
+entry check. It never adds a replacement trade or resizes a later position.
+Both columns use the same entry debit, exit credits, size and fill times when
+they take a trade. Manual and call-inbox entries are excluded. Only reconciled
+closes inside the window with cost, revalidation and monitor coverage count.
+The denominator for net per matched opportunity includes verified entries the
+alternative skipped at zero profit. Drawdown uses realized equity at closes.
+An empty sample has undefined returns. This comparison never starts the worker,
+fetches quotes, or writes to the paper journal.
+
+If an eligible entry shows `simulation_failed:TransactionError:account_not_found`,
+Solana returned `AccountNotFound` during simulation. An unfunded paper identity
+can have a virtual cash balance in the journal and still have no fee-payer account
+on the RPC network. The worker leaves the entry unfilled. Older records that
+show only `TransactionError` have no recoverable RPC reason in that field.
+
+### Breakout and pullback forward comparison
+
+On the existing paper VM, run `sudo bash RELEASE/pattern-paper.sh worker RELEASE` once.
+Use an immutable release directory containing the launcher, `paper.py`, `pattern_run.py`,
+`pattern_signals.py` and the four virtual-run modules listed below. The launcher checks
+the reference container's paper module before binding the experiment version. The running
+worker and the older matched campaign keep their own versions and state.
+
+Both portfolios start at the same source decision, with 1 virtual SOL each and a
+10,000,000-lamport maximum entry debit including costs. They check the same prospective
+candidate evaluations against the same market, audit, and risk policy. Each uses its own
+ledger and exits. Entry quotes follow the signal and require final revalidation.
+
+- A 1m breakout closes above the previous ten highs with volume above their median.
+- A 5m breakout closes above the previous ten highs. Its first retest in the next
+  three bars must touch the breakout level and close above it.
+
+Only closed, fresh, contiguous, verified bars qualify. Signals are sampled at source
+evaluation times. Moves between evaluations can go unseen. Both arms use the existing
+Jupiter paper cost and exit model. A simulated entry includes the token-account
+reserve. A temporary monitoring gap with open positions can invalidate the campaign.
+
+`sudo bash RELEASE/pattern-paper.sh status RELEASE` reports decisions, unique mints,
+signals, verified first fills and closed net lamports for each arm. Compare completed
+trades over the same window and report outstanding positions and partial sale proceeds
+separately. A trading outcome requires actual forward fills. Stop only this experiment
+with `sudo docker stop memeops-pattern-paper-v1`. Its ledgers stay on the VM.
+
+For the memecoin-only comparison, explain a combined `invalid_or_revised_candle`
+label with the read-only report. On the VM, run this from a checkout containing
+the reporting update. It uses the existing memecoin-only container and requires
+no worker restart:
+
+```sh
+sudo bash scripts/pattern-paper.sh explain-pullback "$PWD/src/memecoin_bot" \
+  612981 630283 645377 645486 647285
+```
+
+Each decision lists the 12-, 13- and 14-bar windows the rule actually reached.
+`history_status` describes candle quality. `outcome` describes what the
+frozen pattern rule did with that window. The recorded final signal and result
+stay visible. If evidence arriving during the decision second changes the
+explanation, the report shows both interpretations. Missing evidence and replay
+mismatches are labeled explicitly. The report uses the existing paper settings
+and opens both journals read-only. It can run separately from the worker.
+
+### Virtual SOL paper run
+
+On the paper VM, `scripts/virtual-paper.sh worker RELEASE_DIRECTORY` launches
+a separate, unprivileged container. The release directory contains
+`virtual_bank.py`, `virtual_run.py`, `paper_comparison.py` and `paper_simulation.py`.
+The container uses the current worker image, a read-only source volume, and a
+dedicated writable study directory. It starts after the latest source decision
+and tails new autonomous decisions. The original journal supplies the same
+candidate order, timestamps and entry evidence for both frozen rules.
+
+The virtual payer exists only in a private Solana bank. Its RPC adapter allows
+public reads and evaluates simulations locally. Each buy must pass two checked
+simulations, the existing fee and quote-age model, and the normal final risk
+check. The ledger retains the simulated token output, the modeled debit and
+the actual simulated payer debit. Shared fills have identical costs and times.
+The 15m rule is checked again at entry. Its skipped allocation stays in cash.
+The existing paper exit loop supplies marks, partial exits and settled proceeds.
+
+Use `scripts/virtual-paper.sh status RELEASE_DIRECTORY` for counts, realized
+results on closed positions and the first reconciled strategy buy. A separate
+`commission` invocation exercises the manual paper entry in its own journal.
+That fill verifies accounting and is excluded from both strategies. To stop
+the comparison, run `docker stop memeops-virtual-paired-v1` on the VM.
 
 ### Walk-forward evaluation
 

@@ -513,6 +513,13 @@
             </div>
           </section>
 
+          <section class="circuit-section" aria-labelledby="pairedTitle">
+            <div class="section-head"><h2 id="pairedTitle">Paper strategy comparison</h2><button type="button" class="button button-secondary" id="comparePaper">Compare last 24 hours</button></div>
+            <p class="subtle-copy">The alternative also requires a confirmed 15m signal at selection and fill. Both use the recorded paper fills and costs. Skipped capital stays in cash.</p>
+            <div class="table-wrap"><table aria-labelledby="pairedTitle"><thead><tr><th>Strategy</th><th>Eligible decisions</th><th>Verified closes</th><th>Net P&amp;L</th><th>Net per matched opportunity</th><th>Closed-trade drawdown</th></tr></thead><tbody id="pairedRows"></tbody></table></div>
+            <p class="empty-state" role="status" id="pairedStatus">Run the comparison to see the latest complete UTC hours.</p>
+          </section>
+
           <section class="circuit-section" aria-labelledby="circuitTitle">
             <div class="section-head"><div><p class="eyebrow">Circuit Breakers</p><h2 id="circuitTitle">Entry locks, exit continuity</h2></div><span class="subtle-copy">Server enforced</span></div>
             <div class="circuit-grid">

@@ -1759,6 +1759,41 @@ $("#labForm").addEventListener("submit", async (event) => {
   }
 });
 
+$("#comparePaper").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const rows = $("#pairedRows");
+  button.disabled = true;
+  rows.replaceChildren();
+  text("#pairedStatus", "Comparing recorded paper decisions…");
+  try {
+    const r = await api("/api/strategy-lab/paper-comparison", { method: "POST" });
+    for (const [name, eligible, stats, net, perOpportunity] of [
+      ["Current", r.baseline_eligible, r.baseline, r.baseline.net_pnl_lamports, r.baseline_net_per_opportunity_lamports],
+      ["Current + 15m confirmation", r.alternative_eligible, r.alternative, r.alternative_matched_net_lamports, r.alternative_net_per_opportunity_lamports],
+    ]) {
+      const row = document.createElement("tr");
+      const drawdown = stats.max_closed_trade_drawdown_pct ?? (net === 0 ? 0 : null);
+      for (const value of [name, eligible, stats.trades, formatSignedSol(net), formatSignedSol(perOpportunity), drawdown == null ? "—" : `${drawdown}%`]) {
+        const cell = document.createElement("td");
+        cell.textContent = String(value);
+        row.append(cell);
+      }
+      rows.append(row);
+    }
+    const sample = r.status === "interrupted_campaign" ? "Campaign interrupted." : r.baseline.trades ? "Historical matched fills only." : "No verified closes to compare.";
+    const failures = Object.entries(r.simulation_failures).map(([reason, count]) => `${count} ${reason.replaceAll("_", " ")}`).join(", ");
+    const actions = Object.entries(r.eligible_entry_actions).map(([action, count]) => {
+      const detail = action === "simulation_failed" && failures ? ` (${failures})` : "";
+      return `${count} ${action.replaceAll("_", " ")}${detail}`;
+    }).join(", ");
+    text("#pairedStatus", `${r.start_utc} to ${r.end_utc_exclusive} · ${r.decisions} decisions across ${r.distinct_mints} mints · ${r.recorded_entries} paper entries · ${r.entries_without_comparable_close} entries without a comparable close. ${actions ? `Eligible decisions: ${actions}. ` : ""}${sample}`);
+  } catch (error) {
+    text("#pairedStatus", error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
 $("#runEvaluation").addEventListener("click", async (event) => {
   if (!$("#labForm").reportValidity()) return;
   const button = event.currentTarget;

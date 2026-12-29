@@ -71,11 +71,13 @@ def process_paper_call(
             status = "error"
         elif action == "decision_changed_before_entry":
             status = "observed"
-        elif decision.verdict == "reject":
+        elif action.startswith("universe_rejected:") or decision.verdict == "reject":
             status = "rejected"
         else:
             status = "observed"
-        if action == "decision_changed_before_entry":
+        if action.startswith("universe_rejected:"):
+            reason = action.removeprefix("universe_rejected:")
+        elif action == "decision_changed_before_entry":
             reason = "Paper entry signal changed before the simulated fill; no position was opened"
         elif action.startswith("circuit_breaker:"):
             reason = action.replace("circuit_breaker:", "Paper entry paused: ").replace("_", " ")

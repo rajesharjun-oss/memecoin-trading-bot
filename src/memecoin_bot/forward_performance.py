@@ -320,7 +320,11 @@ def _metrics(trades: list[dict[str, Any]], starting_lamports: int) -> dict[str, 
 
 
 def summarize_forward_paper(
-    journal: TradeJournal, starting_lamports: int, *, paper_poll_seconds: int = 300
+    journal: TradeJournal,
+    starting_lamports: int,
+    *,
+    paper_poll_seconds: int = 300,
+    matched_position_ids: frozenset[str] | None = None,
 ) -> dict[str, Any]:
     """Return descriptive performance with explicit exclusions and no promotion claim."""
     if paper_poll_seconds <= 0:
@@ -410,6 +414,7 @@ def summarize_forward_paper(
         fills[str(row[0])].append(tuple(row[1:]))
 
     samples: dict[str, list[dict[str, Any]]] = {"autonomous": [], "call_inbox": []}
+    matched_closes: list[dict[str, Any]] = []
     excluded: Counter[str] = Counter()
     manual_closed = 0
     campaign_closed_total = 0
@@ -546,8 +551,25 @@ def summarize_forward_paper(
                 ),
             }
         )
+        if (
+            matched_position_ids
+            and str(position_id) in matched_position_ids
+            and lane == "autonomous"
+            and str(position_id) in covered_positions
+            and _entry_revalidation(entry_execution, opened, mint)
+        ):
+            matched_closes.append(
+                {
+                    "position_id": position_id,
+                    "opened_at": opened,
+                    "closed_at": closed,
+                    "final_signal": _object(entry_execution)["entry_revalidation"],
+                    "trade": samples[lane][-1],
+                }
+            )
 
     return {
+        **({"matched_closes": matched_closes} if matched_position_ids is not None else {}),
         "scope": "closed_costed_positions_with_recorded_entry_signals",
         "minimum_interpretable_trades": MINIMUM_INTERPRETABLE_TRADES,
         "closed_positions_total": len(positions),
