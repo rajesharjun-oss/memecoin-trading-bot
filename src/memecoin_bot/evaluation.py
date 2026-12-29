@@ -3,11 +3,20 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter, defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
+from itertools import pairwise
 from math import prod
 from statistics import mean
 from typing import Any
 
+from .historical_validation import (
+    MarketScore,
+    PaperHistory,
+    Row,
+    Scorer,
+    historical_checks,
+    validation_report,
+)
 from .ohlcv import TIMEFRAME_SECONDS
 from .strategy_lab import Candle, FactorName, StrategyLabError, Timeframe, run_backtest
 
@@ -148,21 +157,51 @@ def run_walk_forward_evaluation(
     market_snapshots: list[dict[str, object]] | None = None,
     minimum_volume_24h_usd: float = 0,
     expected_pool: str | None = None,
-    market_score_replayer: (
-        Callable[[dict[str, object], int], tuple[str, int | None] | None] | None
-    ) = None,
+    market_score_replayer: Scorer | None = None,
     paper_poll_seconds: int = 300,
+    expected_mint: str | None = None,
+    paper_history: PaperHistory | None = None,
 ) -> dict[str, Any]:
     if not 0 <= refundable_ata_reserve_bps <= fixed_cost_bps <= execution_cost_bps <= 5_000:
         raise StrategyLabError("Walk-forward replay costs are inconsistent")
+    if minimum_train_candles < 1 or test_candles < 1:
+        raise StrategyLabError("Walk-forward windows must be positive")
+    if any(right.opened_at <= left.opened_at for left, right in pairwise(candles)):
+        raise StrategyLabError("Walk-forward candles must be chronologically ordered")
     entry_model = (
         "multi_timeframe_candle_gate"
         if confirmation_frames is not None
         else "single_frame_research"
     )
+    out_of_sample: list[dict[str, Any]] = []
+    scores: dict[int, tuple[Row, MarketScore]] = {}
+
+    def record_score(snapshot: Row, at_ms: int) -> MarketScore:
+        if market_score_replayer is None:
+            return None
+        score = market_score_replayer(dict(snapshot), at_ms)
+        scores[at_ms] = (dict(snapshot), score)
+        return score
+
+    def check_history(slots: list[int], problem: str | None) -> dict[str, Any]:
+        return validation_report(
+            historical_checks(
+                folds=out_of_sample,
+                slots=slots,
+                audits=audit_observations or [],
+                expected_mint=expected_mint,
+                expected_pool=expected_pool,
+                history=paper_history,
+                scores=scores,
+                snapshots=market_snapshots or [],
+                minimum_liquidity_usd=minimum_liquidity_usd,
+                minimum_volume_24h_usd=minimum_volume_24h_usd,
+                missing_coverage=problem,
+            )
+        )
+
     parity_flags = {
-        "historical_market_gate_parity": False,
-        "paper_entry_schedule_parity": False,
+        **check_history([], "no_out_of_sample_folds"),
         "ohlcv_provenance": _ohlcv_provenance(candles, timeframe, confirmation_frames),
     }
     if entry_windows == ():
@@ -264,7 +303,6 @@ def run_walk_forward_evaluation(
         sorted({max(500, stop_loss_bps - 1_000), stop_loss_bps, min(9_000, stop_loss_bps + 1_000)})
     )
     folds: list[dict[str, Any]] = []
-    out_of_sample: list[dict[str, Any]] = []
     stressed_out_of_sample: list[dict[str, Any]] = []
     ablation_factors: tuple[FactorName, ...] = ("trend", "momentum", "volume", "liquidity")
     ablation_folds: dict[str, list[dict[str, Any]]] = {
@@ -353,6 +391,7 @@ def run_walk_forward_evaluation(
             ata_reserved: bool,
             exit_fee_bps: int,
             disabled: frozenset[FactorName],
+            scorer: Scorer | None = market_score_replayer,
         ) -> dict[str, Any]:
             return run_backtest(
                 fold_candles,
@@ -386,7 +425,7 @@ def run_walk_forward_evaluation(
                 market_snapshots=fold_markets,
                 minimum_volume_24h_usd=minimum_volume_24h_usd,
                 expected_pool=expected_pool,
-                market_score_replayer=market_score_replayer,
+                market_score_replayer=scorer,
             )
 
         test_result = evaluate_fold(
@@ -403,6 +442,7 @@ def run_walk_forward_evaluation(
             ata_reserved=any(result.get("trades", 0) for result in out_of_sample),
             exit_fee_bps=additional_exit_fee_bps,
             disabled=frozenset(),
+            scorer=record_score if market_score_replayer is not None else None,
         )
         stressed_result = evaluate_fold(
             replay,
@@ -516,20 +556,39 @@ def run_walk_forward_evaluation(
         "insufficient_training_trades": "No closed training trades support parameter selection",
         "no_closed_out_of_sample_trades": "No closed trades in the unseen test windows",
     }.get(evaluation_status)
+    unseen = candles[minimum_train_candles:train_end]
+    slots = [
+        candle.opened_at
+        for candle in unseen
+        if (entry_not_before is None or candle.opened_at >= entry_not_before)
+        and (
+            entry_windows is None
+            or any(start <= candle.opened_at < end for start, end in entry_windows)
+        )
+    ]
+    gap = any(
+        right.opened_at - left.opened_at != TIMEFRAME_SECONDS[timeframe]
+        for left, right in pairwise(candles[minimum_train_candles - 1 : train_end])
+    )
+    evidence = check_history(
+        slots,
+        "partial_out_of_sample_coverage"
+        if not coverage_complete
+        else "out_of_sample_candle_gap"
+        if gap
+        else None,
+    )
     gates = {
         "positive_expectancy": float(summary["expectancy_pct"]) > 0,
         "profit_factor_1_25": profit_factor is not None and float(profit_factor) >= 1.25,
         "positive_cost_stress": float(stressed["return_pct"]) > 0,
         "minimum_200_closed_positions": closed_paper_positions >= 200,
         "no_censored_out_of_sample_positions": summary["censored_trades"] == 0,
-        "unbiased_multi_token_universe": False,
-        "point_in_time_safety_audit": False,
-        "paper_exit_model_parity": False,
-        "historical_market_gate_parity": False,
-        "paper_entry_schedule_parity": False,
+        **evidence["validation_gates"],
     }
     return {
         **parity_flags,
+        **evidence,
         "status": evaluation_status,
         "reason": evaluation_reason,
         "available_candles": len(candles),
@@ -568,5 +627,5 @@ def run_walk_forward_evaluation(
         "score_calibration": _score_calibration(trades),
         "ablations": ablations,
         "validation_gates": gates,
-        "promotion_ready": all(gates.values()),
+        "promotion_ready": evaluation_status == "complete" and all(gates.values()),
     }

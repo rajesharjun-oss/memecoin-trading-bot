@@ -45,6 +45,42 @@ def _need(ok: object, message: str) -> None:
         raise VirtualBankError(message)
 
 
+def _require_router_blockhash(result: object) -> None:
+    if not isinstance(result, dict):
+        raise VirtualBankError("Malformed blockhash validity response")
+    _need("value" in result, "Missing blockhash validity value")
+    valid = result["value"]
+    _need(valid is not False, "Router blockhash rejected at processed commitment")
+    _need(valid is True, "Malformed blockhash validity response")
+
+
+def _require_reconciled_output(
+    *,
+    tokens: int,
+    payer_before: int,
+    payer_after: int,
+    input_lamports: int,
+    fee_lamports: int,
+    rent_lamports: int,
+) -> None:
+    debit = payer_before - payer_after
+    expected = input_lamports + fee_lamports + rent_lamports
+    if debit == expected:
+        _need(tokens > 0, "Virtual token output is zero")
+        return
+    if tokens > 0:
+        raise VirtualBankError(
+            "Virtual payer debit above expected"
+            if debit > expected
+            else "Virtual payer debit below expected"
+        )
+    raise VirtualBankError(
+        "Zero token output and virtual payer debit above expected"
+        if debit > expected
+        else "Zero token output and virtual payer debit below expected"
+    )
+
+
 def _raw(account: dict[str, Any]) -> bytes:
     encoded = account["data"]
     _need(
@@ -73,7 +109,7 @@ class VirtualRpc(RpcClient):
         _need(LIVE_EXECUTION_LOCKED and self.cash > amount > 0, "Virtual payer cash is unavailable")
         blockhash, _ = _blockhash(build.get("blockhashWithMetadata"))
         valid = self.call("isBlockhashValid", [str(blockhash), {"commitment": "processed"}])
-        _need(valid.get("value") is True, "Router blockhash is unavailable")
+        _require_router_blockhash(valid)
         keys = {str(CLOCK), mint, str(self.payer)}
         instructions = [*(build.get("setupInstructions") or []), build["swapInstruction"]]
         if build.get("cleanupInstruction"):
@@ -242,9 +278,13 @@ class VirtualRpc(RpcClient):
         )
         tokens = int.from_bytes(data[64:72], "little")
         fee = result.meta().fee()
-        _need(
-            tokens > 0 and self.cash - payer.lamports == self.input_amount + fee + output.lamports,
-            "Virtual payer debit does not reconcile",
+        _require_reconciled_output(
+            tokens=tokens,
+            payer_before=self.cash,
+            payer_after=payer.lamports,
+            input_lamports=self.input_amount,
+            fee_lamports=fee,
+            rent_lamports=output.lamports,
         )
         units = result.meta().compute_units_consumed()
         self.proof.update(

@@ -1114,6 +1114,31 @@ results on closed positions and the first reconciled strategy buy. A separate
 That fill verifies accounting and is excluded from both strategies. To stop
 the comparison, run `docker stop memeops-virtual-paired-v1` on the VM.
 
+#### Rejection diagnostics for a future paper cohort
+
+The bank code contributes to the frozen run fingerprint. Use a fresh cohort and
+separate journals for this version. Keep the current worker and its journals on
+their original release. For a pattern run with the separate Python 3.12+ observer,
+include the updated `virtual_bank.py` in the worker release and this version of
+`bank_rejection.py` alongside `pattern_bank_observer.py` in the diagnostics
+directory. The observer passes the single exception
+message to `bank_failure_action` and records the resulting allowlisted action
+in its `paper_bank_rejection` event. Without that observer, the entry handler
+still records only `simulation_failed:VirtualBankError`.
+
+- `router_blockhash_false` means the processed RPC check returned boolean false.
+  It cannot establish why. `router_blockhash_missing` means a result object lacked
+  `value`. `router_blockhash_malformed` means the result was not an object or
+  the value was not boolean. Only boolean true permits the snapshot to proceed.
+- `zero_token_output` means the debit reconciled but the token account received
+  zero units. `payer_debit_above_expected` and `payer_debit_below_expected` compare
+  the payer balance decrease with input plus bank fee plus output account rent.
+  A `zero_token_output_and_` prefix means both checks failed.
+
+The older `router_blockhash` and `payer_debit_mismatch` labels remain ambiguous.
+The new reasons contain no account data or RPC text. Run
+`python -m pytest tests/test_virtual_bank_rejections.py` for offline checks.
+
 ### Walk-forward evaluation
 
 Strategy Lab can run an anchored walk-forward evaluation after at least 36 authentic
@@ -1129,6 +1154,29 @@ Removing liquidity from the score never removes the minimum-liquidity entry gate
 The existing four-factor candle strategy is the baseline; proposed new indicators
 have not been added. Performance improvement cannot be claimed until both variants
 are evaluated on the same unseen data and paper-trading record.
+
+Walk-forward reports include `historical_validation` with a reason and coverage
+counts for each historical gate. Checks use every in-window slot in the unseen
+folds and the full closed and censored logs before display truncation. A safety
+pass requires a unique latest safe observation for the target pool within ten
+minutes at every slot. A later observation cannot fill an earlier gap.
+
+For offline comparisons, pass the target `expected_mint`, `expected_pool` and
+`paper_history=PaperHistory(settings, tuple(decisions))` to
+`run_walk_forward_evaluation`. Import `PaperHistory` from
+`memecoin_bot.historical_validation`. Use complete autonomous decision cycles
+for the evaluated windows, including every ranked candidate. The validator
+compares exact decision times and openings and recomputes the recorded market
+policy, inputs and score against the replay trace. Subsecond offsets, missing
+cycles and incomplete histories cannot certify schedule parity. Worker records
+are used only after parameter selection. The dashboard supplies no independent
+cycle archive, so its market and schedule gates remain closed.
+
+The evaluator processes one candidate at a time. It cannot prove prospective
+coverage of failed and inactive launches. Candle-based exit prices also cannot
+establish paper quote and fill parity. Both limitations block promotion even
+if the other checks pass. Run `python -m pytest tests/test_evaluation.py
+tests/test_historical_validation.py` to exercise the offline checks.
 
 Run `python -m memecoin_bot.verification` for a read-only coverage and replay report after the
 dashboard has initialized the current database schema. It shows
