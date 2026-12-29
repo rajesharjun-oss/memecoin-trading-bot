@@ -1445,6 +1445,8 @@ def report(settings: Settings) -> dict[str, Any]:
             ),
             "strategy_comparison": {
                 "status": "unavailable",
+                "scope": "historical_upgraded_momentum_and_early_launch_replay",
+                "matched_paper_comparison_command": "memecoin-bot paper-compare --hours 24",
                 "baseline_strategy": "existing_four_factor_multi_timeframe_candles",
                 "baseline_comparable_closed_trades": sum(int(row["trades"]) for row in replay),
                 "baseline_historical_market_gate_parity": bool(replay)

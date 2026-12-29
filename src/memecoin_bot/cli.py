@@ -6,6 +6,7 @@ import sys
 import time
 from contextlib import ExitStack
 from dataclasses import asdict
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Literal
@@ -19,6 +20,7 @@ from .journal import JournalError, TradeJournal
 from .jupiter import JupiterClient, JupiterError
 from .ohlcv import GeckoTerminalOhlcvClient, OhlcvError
 from .paper_campaign import PaperCampaignError, create_forward_paper_run
+from .paper_comparison import compare_paper_strategies
 from .paper_health import paper_worker_health
 from .paper_identity import ensure_paper_identity
 from .position import PositionEvent, monitor_position
@@ -376,6 +378,11 @@ def _cmd_telemetry_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_paper_comparison(args: argparse.Namespace) -> int:
+    _json(compare_paper_strategies(_settings(args.env_file), hours=args.hours, end=args.end))
+    return 0
+
+
 def _cmd_init_paper_identity(args: argparse.Namespace) -> int:
     created = ensure_paper_identity(_settings(args.env_file))
     _json({"paper_only": True, "created": created})
@@ -504,6 +511,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     telemetry.add_argument("--hours", type=int, required=True)
     telemetry.set_defaults(func=_cmd_telemetry_report)
+    comparison = commands.add_parser(
+        "paper-compare", help="compare matched autonomous paper entries"
+    )
+    comparison.add_argument("--hours", type=int, default=24)
+    comparison.add_argument(
+        "--end",
+        type=datetime.fromisoformat,
+        help="exclusive completed UTC hour, e.g. 2026-11-29T18:00Z",
+    )
+    comparison.set_defaults(func=_cmd_paper_comparison)
     identity = commands.add_parser(
         "init-paper-identity", help="create an unfunded identity in the paper-state volume"
     )

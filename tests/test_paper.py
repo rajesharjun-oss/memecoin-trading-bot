@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 from solders.pubkey import Pubkey
@@ -17,11 +17,13 @@ from memecoin_bot.forward_performance import _entry_revalidation
 from memecoin_bot.journal import TradeJournal
 from memecoin_bot.jupiter import JupiterClient, JupiterError
 from memecoin_bot.market_data import TokenMarket
+from memecoin_bot.memecoin_universe import PAPER_UNIVERSE_ID
 from memecoin_bot.models import RouteQuote, TokenAudit, TradeReport, TradeResult
 from memecoin_bot.ohlcv import PoolCandle
 from memecoin_bot.paper import (
     PaperTradingError,
     PaperTradingService,
+    PaperUniverseError,
     StalePaperDecisionError,
     scan_candidates,
 )
@@ -708,7 +710,7 @@ def _seed_healthy_forward_workers(journal: TradeJournal) -> None:
 
 
 def test_paper_service_open_mark_and_close(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    mint = str(Pubkey.new_unique())
+    mint = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
     pool = str(Pubkey.new_unique())
     settings = Settings(
         rpc_url="https://rpc.example.test",
@@ -1048,7 +1050,10 @@ def test_paper_service_open_mark_and_close(tmp_path: Path, monkeypatch: pytest.M
                 for frame in ("1m", "5m", "15m", "1h")
             },
         }
-        journal.set_runtime_state("paper_campaign", {"mode": "forward_paper_only"})
+        journal.set_runtime_state(
+            "paper_campaign",
+            {"mode": "forward_paper_only", "memecoin_universe_id": PAPER_UNIVERSE_ID},
+        )
         _seed_healthy_forward_workers(journal)
         before_rejected_entry = len(journal.paper_positions())
         with pytest.raises(PaperTradingError, match="fee-free built router quote"):
@@ -1168,7 +1173,7 @@ def test_paper_service_open_mark_and_close(tmp_path: Path, monkeypatch: pytest.M
 def test_forward_paper_open_persists_built_router_quote_evidence(
     tmp_path: Path, route_has_usd: bool, price_block_id: int, expect_stale: bool
 ) -> None:
-    mint = str(Pubkey.new_unique())
+    mint = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
     pool = str(Pubkey.new_unique())
     settings = Settings(
         rpc_url="https://rpc.example.test",
@@ -1266,7 +1271,10 @@ def test_forward_paper_open_persists_built_router_quote_evidence(
             },
         )
         _seed_confirmed_candles(journal, settings, mint, pool)
-        journal.set_runtime_state("paper_campaign", {"mode": "forward_paper_only"})
+        journal.set_runtime_state(
+            "paper_campaign",
+            {"mode": "forward_paper_only", "memecoin_universe_id": PAPER_UNIVERSE_ID},
+        )
         _seed_healthy_forward_workers(journal)
         paper = PaperTradingService(
             settings=settings,
@@ -1292,6 +1300,8 @@ def test_forward_paper_open_persists_built_router_quote_evidence(
             return
         opened = open_confirmed()
         assert opened["execution"]["quote_source"] == "v2-build"
+        assert opened["execution"]["memecoin_universe_id"] == PAPER_UNIVERSE_ID
+        assert opened["execution"]["memecoin_evidence"] == "coingecko:bonk"
         assert opened["execution"]["quote_fee_bps"] == 0
         assert opened["execution"]["swap_usd_source"] == (
             "router_quote" if route_has_usd else "jupiter_price_v3_sol_input"
@@ -1329,7 +1339,7 @@ def test_forward_paper_open_persists_built_router_quote_evidence(
 
 @pytest.mark.parametrize("change", ["blocked_audit", "revised_1m"])
 def test_automated_paper_entry_rechecks_signal_after_preview(tmp_path: Path, change: str) -> None:
-    mint = str(Pubkey.new_unique())
+    mint = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
     pool = str(Pubkey.new_unique())
     settings = Settings(
         rpc_url="https://rpc.example.test",
@@ -1373,7 +1383,10 @@ def test_automated_paper_entry_rechecks_signal_after_preview(tmp_path: Path, cha
             candidate, evaluate_candidate(candidate, settings), settings, journal
         )
         assert initial.verdict == "eligible"
-        journal.set_runtime_state("paper_campaign", {"mode": "forward_paper_only"})
+        journal.set_runtime_state(
+            "paper_campaign",
+            {"mode": "forward_paper_only", "memecoin_universe_id": PAPER_UNIVERSE_ID},
+        )
         _seed_healthy_forward_workers(journal)
 
         class ChangingTrading(FakeTrading):
@@ -1437,3 +1450,89 @@ def test_automated_paper_entry_rechecks_signal_after_preview(tmp_path: Path, cha
             )
         assert journal.paper_positions() == []
         assert journal.paper_fills() == []
+
+
+def test_eligible_pyth_is_blocked_on_every_entry_path_but_legacy_can_exit(tmp_path: Path) -> None:
+    mint = "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3"
+    pool = str(Pubkey.new_unique())
+    settings = Settings(
+        rpc_url="https://rpc.example.test",
+        keypair_path=None,
+        jupiter_api_key=None,
+        live_trading_enabled=False,
+        max_trade_lamports=10_000_000,
+        max_daily_lamports=20_000_000,
+        max_slippage_bps=300,
+        max_price_impact_bps=500,
+        max_top10_concentration_bps=7_000,
+        max_priority_fee_lamports=1_000_000,
+        confirmation_timeout_seconds=45,
+        allow_token_2022=False,
+        state_path=tmp_path / "research.sqlite3",
+        paper_execution_base_slippage_bps=0,
+        paper_execution_network_fee_lamports=0,
+        paper_execution_priority_fee_lamports=0,
+    )
+    with TradeJournal(settings.state_path) as journal:
+        journal.upsert_discovery_candidate(
+            mint=mint,
+            source_program="pumpswap",
+            audit_status="safe",
+            audit_summary=None,
+            top10_concentration_bps=1_000,
+            decimals=6,
+            market={
+                "symbol": "BONK",
+                "pair_address": pool,
+                "price_usd": "1",
+                "liquidity_usd": "100000",
+                "volume_24h_usd": "250000",
+                "price_change_24h": "25",
+            },
+        )
+        _seed_confirmed_candles(journal, settings, mint, pool)
+        candidate = journal.discovery_candidates(limit=1)[0]
+        decision = confirm_candidate_candles(
+            candidate, evaluate_candidate(candidate, settings), settings, journal
+        )
+        assert decision.verdict == "eligible"
+        # No buy implementation: reaching a quote/simulation would fail this test.
+        service = PaperTradingService(
+            settings=settings,
+            trading=cast(TradingService, object()),
+            jupiter=cast(JupiterClient, FakeJupiter(mint)),
+            journal=journal,
+            taker_pubkey=str(Pubkey.new_unique()),
+        )
+        sources: tuple[Literal["manual", "autonomous", "call_inbox"], ...] = (
+            "manual",
+            "autonomous",
+            "call_inbox",
+        )
+        for source in sources:
+            with pytest.raises(PaperUniverseError, match="no verified Solana Meme"):
+                service.open(
+                    mint=mint, lamports=50, slippage_bps=100, decision=decision, entry_source=source
+                )
+        assert not journal.paper_positions() and not journal.paper_fills()
+        for pin in ({}, {"memecoin_universe_id": "different"}):
+            journal.set_runtime_state("paper_campaign", {"mode": "forward_paper_only", **pin})
+            with pytest.raises(PaperUniverseError, match="matching frozen"):
+                service.open(
+                    mint="DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+                    lamports=50,
+                    slippage_bps=100,
+                )
+        journal.open_paper_position(
+            position_id="earlier-pyth",
+            mint=mint,
+            entry_lamports=50,
+            token_amount=1_000,
+            simulated_units=100,
+            starting_lamports=settings.paper_starting_lamports,
+        )
+        assert service.portfolio(refresh=True)["positions"][0]["quote_state"] == "live"
+        assert (
+            service.close(position_id="earlier-pyth", slippage_bps=100)["position"]["status"]
+            == "closed"
+        )

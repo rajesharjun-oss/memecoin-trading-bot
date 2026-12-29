@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .forward_performance import _costed_execution
 from .journal import TradeJournal
+from .memecoin_universe import PAPER_UNIVERSE_ID
 from .worker_lock import WorkerAlreadyRunningError, exclusive_worker_lock
 
 
@@ -353,6 +354,7 @@ def create_forward_paper_run(source_path: Path, target_path: Path) -> dict[str, 
                     "source_state_file": source.name,
                     "mode": "forward_paper_only",
                     "status": "active",
+                    "memecoin_universe_id": PAPER_UNIVERSE_ID,
                     "source_campaign_status": source_campaign.get("status"),
                     "source_campaign_run_id": source_campaign.get("run_id"),
                     "research_rows_copied": counts,
@@ -384,5 +386,6 @@ def create_forward_paper_run(source_path: Path, target_path: Path) -> dict[str, 
         "run_id": run_id,
         "started_at": started_at,
         "path": str(target),
+        "memecoin_universe_id": PAPER_UNIVERSE_ID,
         "research_rows_copied": counts,
     }

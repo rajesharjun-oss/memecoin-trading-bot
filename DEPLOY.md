@@ -31,6 +31,10 @@ in `/etc/memecoin-bot/candle-intake.env` and recreate only the worker.
 Set it to `0` there and recreate the worker to restore standard allocation.
 Use `telemetry-report --hours 24` after 24 whole hours of the same configuration.
 The experiment section tracks admitted candles separately from the full eligible population.
+Optional `PAPER_INTAKE_ACTIVITY_CAPTURE=true` records the full offered roster and actual admissions
+using existing DEX responses. Counts are pool-side rolling 5m values at local receipt time. Missing sides are null.
+The separate research file retains up to 48 hours or 4,096 cycles. Read the latest summary with
+`sudo docker compose exec -T worker python -m memecoin_bot.intake_activity`.
 
 The worker uses host networking solely so its existing `127.0.0.1:8787`
 dashboard can be reached through SSH. Compose publishes **no ports**. On your

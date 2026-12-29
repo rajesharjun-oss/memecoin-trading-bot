@@ -12,6 +12,7 @@ from memecoin_bot.calls import process_paper_call
 from memecoin_bot.config import Settings
 from memecoin_bot.constants import TOKEN_PROGRAM_ID
 from memecoin_bot.journal import TradeJournal
+from memecoin_bot.jupiter import JupiterClient
 from memecoin_bot.market_data import TokenMarket
 from memecoin_bot.models import TokenAudit
 from memecoin_bot.ohlcv import PoolCandle
@@ -172,6 +173,30 @@ def test_pasted_call_is_audited_scored_and_paper_opened(
         assert changed["status"] == "observed"
         assert "signal changed" in changed["reason"]
         assert journal.paper_calls()[0]["paper_position_id"] is None
+
+        actual_paper = PaperTradingService(
+            settings=settings,
+            journal=journal,
+            taker_pubkey=str(Pubkey.new_unique()),
+            trading=cast(TradingService, object()),
+            jupiter=cast(JupiterClient, object()),
+        )
+        unknown = process_paper_call(
+            settings=settings,
+            mint=mint,
+            source_label="Watchlist",
+            paper=actual_paper,
+            trading=cast(TradingService, FakeTrading(mint)),
+            journal=journal,
+        )
+        assert unknown["verdict"] == "eligible"
+        assert unknown["status"] == "rejected"
+        assert "no verified Solana Meme" in unknown["reason"]
+        assert journal.paper_calls()[0]["paper_position_id"] is None
+        assert (
+            journal.strategy_decisions()[0]["action"]
+            == f"call_universe_rejected:{unknown['reason']}"
+        )
 
 
 def test_pasted_call_cannot_open_without_real_candles(
