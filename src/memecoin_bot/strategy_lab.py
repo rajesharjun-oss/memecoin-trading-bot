@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 import httpx
 
-from . import pump_watch
+from . import breakout_log, pump_watch
 from .candle_intake import CANDLE_INTAKE_STATE, choose_candle_intake
 from .constants import MAX_ABSOLUTE_24H_CHANGE_PCT
 from .exit_policy import ExitPolicy, evaluate_exit_rule
@@ -241,6 +241,8 @@ def collect_market_snapshots(
         )
     )[:60]
     if not mints:
+        breakout_log.plan(journal, [], [], {}, False)
+        breakout_log.cycle_end(journal, False)
         if candidate_intake_limit:
             now = int(time.time())
             journal.set_runtime_state(
@@ -984,6 +986,8 @@ def collect_market_snapshots(
                         selected.append(item)
                     else:
                         selected[watch_slot.index] = item
+            breakout_log.plan(journal, selected, mints, markets, False)
+            breakout_log.bind(ohlcv, journal)
             for mint, frames in selected:
                 watch_only = watch_slot is not None and mint == watch_slot.mint
                 pool = watch_slot.pool if watch_slot is not None and watch_only else pool_for(mint)
@@ -991,6 +995,7 @@ def collect_market_snapshots(
                     continue
                 for timeframe in frames:
                     try:
+                        breakout_log.poll(journal, mint, pool, timeframe, "selected")
                         if watch_only:
                             focused_1m = False
                             ohlcv_attempted += 1
@@ -1001,6 +1006,15 @@ def collect_market_snapshots(
                                     mint, pool, [], int(time.time()), outcome="unavailable"
                                 )
                                 raise
+                            breakout_log.poll(
+                                journal,
+                                mint,
+                                pool,
+                                timeframe,
+                                "returned",
+                                bars=watched,
+                                cached=getattr(ohlcv, "last_call_cache_hit", False),
+                            )
                             pump_watch.capture(mint, pool, watched, int(time.time()))
                             ohlcv_succeeded += 1
                             watch_succeeded += 1
@@ -1016,6 +1030,15 @@ def collect_market_snapshots(
                         if mint in remaining_cohort_set:
                             research_secondary_attempted += 1
                         candles = ohlcv.candles(mint, pool, timeframe)
+                        breakout_log.poll(
+                            journal,
+                            mint,
+                            pool,
+                            timeframe,
+                            "returned",
+                            bars=candles,
+                            cached=getattr(ohlcv, "last_call_cache_hit", False),
+                        )
                         if focused_1m:
                             record_focus_fetch(
                                 focus_transactions[mint],
@@ -1042,6 +1065,15 @@ def collect_market_snapshots(
                         if candles:
                             fetched_at = int(time.time())
                             stored += journal.record_pool_candles(candles, fetched_at=fetched_at)
+                            breakout_log.poll(
+                                journal,
+                                mint,
+                                pool,
+                                timeframe,
+                                "stored",
+                                bars=candles,
+                                cached=getattr(ohlcv, "last_call_cache_hit", False),
+                            )
                             if timeframe == "1m" and not getattr(
                                 ohlcv, "last_call_cache_hit", False
                             ):
@@ -1067,6 +1099,7 @@ def collect_market_snapshots(
                             empty_responses += 1
                             retry_until[f"{mint}:{pool}:{timeframe}"] = int(time.time()) + 300
                     except OhlcvRateLimited as exc:
+                        breakout_log.poll(journal, mint, pool, timeframe, "limited")
                         if focused_1m:
                             record_focus_fetch(focus_transactions[mint], "rate_limited")
                         error_codes[_ohlcv_error_code(exc)] += 1
@@ -1076,6 +1109,7 @@ def collect_market_snapshots(
                         rate_limited = True
                         break
                     except OhlcvError as exc:
+                        breakout_log.poll(journal, mint, pool, timeframe, "failed")
                         if focused_1m:
                             record_focus_fetch(focus_transactions[mint], "request_error")
                         code = _ohlcv_error_code(exc)
@@ -1091,6 +1125,9 @@ def collect_market_snapshots(
         # so the next successful cycle does not silently skip research data.
         if not rate_limited:
             journal.set_runtime_state("ohlcv_schedule", {"cycle": cycle + 1})
+    else:
+        breakout_log.plan(journal, selected, mints, markets, True)
+    breakout_log.cycle_end(journal, rate_limited)
     for mint in focus_scheduled - focus_attempted:
         record_focus_fetch(focus_transactions[mint], "not_attempted")
     # Some sampled pools have authentic trade candles but DEX Screener omits

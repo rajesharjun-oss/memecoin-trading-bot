@@ -23,3 +23,7 @@ keypair*.json
 /output/
 /.check-dist/
 /.playwright-cli/
+
+# Local paper diagnostics
+breakout-collector*.jsonl
+breakout-decisions*.jsonl

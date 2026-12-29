@@ -5,12 +5,16 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from threading import Lock
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 from solders.pubkey import Pubkey
 
+from . import breakout_log
 from .telemetry import http_client
+
+if TYPE_CHECKING:
+    from .journal import TradeJournal
 
 TIMEFRAME_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600}
 _GECKO_PERIOD = {"1m": ("minute", 1), "5m": ("minute", 5), "15m": ("minute", 15), "1h": ("hour", 1)}
@@ -244,6 +248,7 @@ class GeckoTerminalOhlcvClient:
             raise ValueError("CoinGecko Demo backfill requires COINGECKO_DEMO_API_KEY")
         self._owned = client is None
         self.provider = provider
+        self.trace_journal: TradeJournal | None = None
         self.last_call_cache_hit = False
         self.request_interval_seconds = request_interval_seconds
         base_url = (
@@ -330,8 +335,13 @@ class GeckoTerminalOhlcvClient:
             try:
                 if self._owned:
                     _pace_public_request(self.request_interval_seconds)
+                breakout_log.http(self.trace_journal, mint, pool, timeframe, attempt + 1)
                 response = self._client.get(path, params=params, headers=self._headers)
+                breakout_log.http(
+                    self.trace_journal, mint, pool, timeframe, attempt + 1, response.status_code
+                )
             except httpx.HTTPError as exc:
+                breakout_log.http(self.trace_journal, mint, pool, timeframe, attempt + 1, 0)
                 if attempt + 1 == max_attempts:
                     raise OhlcvError("OHLCV provider is unavailable") from exc
                 time.sleep(0.25 * (attempt + 1))
